@@ -237,7 +237,7 @@ h3{margin:0 0 8px;color:var(--gold2)}
   </div>
   <div class="card hide" id="last">
     <div class="muted">آخر فاتورة: <b id="lasttot"></b></div>
-    <div class="row" style="margin:8px 0 0"><button class="b sm" onclick="printSale(lastId)">🖨 طباعة</button><button class="b gray sm" onclick="waSale(lastId)">واتساب</button></div>
+    <div class="row" style="margin:8px 0 0"><button class="b sm" onclick="printSale(lastId)">🖨 طباعة</button><button class="b gray sm" onclick="waSale(lastId)">واتساب</button><button class="b red sm own" onclick="voidSale(lastId)">✕ إلغاء الفاتورة</button></div>
   </div>
 </section>
 
@@ -3048,7 +3048,7 @@ function printDailyReport() {
   var d = $('rd').value || dayOf(Date.now());
   var sales = db.sales.filter(function (s) { return dayOf(s.ts) === d; });
   var exps = db.expenses.filter(function (e) { return dayOf(e.ts) === d; });
-  var pays = db.payments.concat(db.instPay).filter(function (p) { return dayOf(p.ts) === d; });
+  var pays = db.payments.concat(db.instPay).filter(function (p) { return dayOf(p.ts) === d && p.method !== VOID_CREDIT_METHOD; });
   var pr = sum(sales, function (s) { return s.profit; }), ex = sum(exps, function (e) { return e.amount; });
   var supPaidToday = sum(db.supPay.filter(function (p) { return dayOf(p.ts) === d; }), function (p) { return p.amount; });
   var statRows = [['المبيعات', money(sum(sales, netOf))], ['الربح', money(pr)], ['المصروفات', money(ex)], ['صافي الربح', money(pr - ex)], ['عدد الفواتير', sales.length], ['تحصيل آجل/ديون', money(sum(pays, function (p) { return p.amount; }))], ['سدّدت للتجار', money(supPaidToday)]]
@@ -3068,7 +3068,7 @@ function printMonthlyReport() {
   var ym = d.slice(0, 7);
   var sales = db.sales.filter(function (s) { return dayOf(s.ts).startsWith(ym); });
   var exps = db.expenses.filter(function (e) { return dayOf(e.ts).startsWith(ym); });
-  var pays = db.payments.concat(db.instPay).filter(function (p) { return dayOf(p.ts).startsWith(ym); });
+  var pays = db.payments.concat(db.instPay).filter(function (p) { return dayOf(p.ts).startsWith(ym) && p.method !== VOID_CREDIT_METHOD; });
   var pr = sum(sales, function (s) { return s.profit; }), ex = sum(exps, function (e) { return e.amount; });
   var statRows = [['المبيعات', money(sum(sales, netOf))], ['الربح', money(pr)], ['المصروفات', money(ex)], ['صافي الربح', money(pr - ex)], ['عدد الفواتير', sales.length], ['تحصيل آجل/أقساط', money(sum(pays, function (p) { return p.amount; }))]]
     .map(function (r) { return '<tr><td style="text-align:right">' + r[0] + '</td><td>' + r[1] + '</td></tr>'; }).join('');
@@ -3145,16 +3145,17 @@ function renderRep() {
     pays = db.payments.concat(db.instPay).filter(function (p) {
       return dayOf(p.ts) === d;
     });
+  var cashPays = pays.filter(function (p) { return p.method !== VOID_CREDIT_METHOD; });
   var pr = sum(sales, function (s) {
       return s.profit;
     }),
     ex = sum(exps, function (e) {
       return e.amount;
     });
-  var drawer = sum(sales, paidOf) + sum(pays, function (p) {
+  var drawer = sum(sales, paidOf) + sum(cashPays, function (p) {
     return p.amount;
   }) - ex;
-  $('stats').innerHTML = [['المبيعات', money(sum(sales, netOf))], ['الربح', money(pr)], ['المصروفات', money(ex)], ['صافي الربح', money(pr - ex)], ['فواتير', sales.length], ['نقدية الدرج', money(drawer)], ['تحصيل آجل وأقساط', money(sum(pays, function (p) { return p.amount; }))], ['سدّدت للتجار', money(sum(db.supPay.filter(function (p) { return dayOf(p.ts) === d; }), function (p) { return p.amount; }))]].map(function (_ref3) {
+  $('stats').innerHTML = [['المبيعات', money(sum(sales, netOf))], ['الربح', money(pr)], ['المصروفات', money(ex)], ['صافي الربح', money(pr - ex)], ['فواتير', sales.length], ['نقدية الدرج', money(drawer)], ['تحصيل آجل وأقساط', money(sum(cashPays, function (p) { return p.amount; }))], ['سدّدت للتجار', money(sum(db.supPay.filter(function (p) { return dayOf(p.ts) === d; }), function (p) { return p.amount; }))]].map(function (_ref3) {
     var a = _ref3[0],
       b = _ref3[1];
     return "<div class=\"stat\"><div class=\"muted\">".concat(a, "</div><div class=\"big\">").concat(b, "</div></div>");
@@ -3250,6 +3251,7 @@ function renderRep() {
   }).join('') : '<div class="muted">مفيش بضاعة داخلة في السنة دي.</div>';
   renderMovers();
 }
+var VOID_CREDIT_METHOD = 'رصيد إلغاء فاتورة';
 function voidSale(id) {
   var s = db.sales.find(function (x) { return x.id === id; });
   if (!s) return;
@@ -3261,11 +3263,21 @@ function voidSale(id) {
       if (p && back > 0) { var oq = p.qty; p.qty += back; db.stockMoves.push({ id: uid(), ts: Date.now(), pid: p.id, name: p.name, type: 'adjustment', qty: back, oldQty: oq, newQty: p.qty, reason: 'إلغاء فاتورة' }); }
     }
   });
+  if (s.cid && s.paid > 0) {
+    var asCredit = confirm('العميل كان دافع ' + money(s.paid) + ' مقدّمًا على الفاتورة دي.\n\n"موافق" = سيبها رصيد له (تتخصم من آجله أو تتحسب له في أول شراء جاي).\n"إلغاء" = لو رجّعتله الفلوس كاش في إيده دلوقتي (معندوش رصيد).');
+    if (asCredit) db.payments.push({ id: uid(), ts: Date.now(), cid: s.cid, amount: s.paid, method: VOID_CREDIT_METHOD });
+  }
   var rec = JSON.parse(JSON.stringify(s));
   rec.voidTs = Date.now(); rec.by = owner ? 'owner' : 'worker';
   db.voidedSales.push(rec);
   db.sales = db.sales.filter(function (x) { return x.id !== id; });
   db.repairs.forEach(function (r) { if (r.saleId === id) r.st = 1; });
+  save();
+  renderAll();
+}
+function delPayment(id) {
+  if (!confirm('تحذف عملية التحصيل دي؟ الرصيد هيرجع زي ما كان فورًا.')) return;
+  db.payments = db.payments.filter(function (p) { return p.id !== id; });
   save();
   renderAll();
 }
@@ -4064,8 +4076,21 @@ function remind(id) { var c=db.customers.find(function(x){return x.id===id;}); i
 function delC(id) { if(customerTotalBalance(id)>0 || db.inst.some(function(i){return i.cid===id;}))return alert('لا يمكن حذف العميل لوجود مديونية أو عقد تقسيط مرتبط به.'); if(!confirm('تحذف العميل؟'))return; db.customers=db.customers.filter(function(c){return c.id!==id;}); save(); renderCust(); }
 function histHTML(cid) {
   var customerInstIds=db.inst.filter(function(i){return i.cid===cid;}).map(function(i){return i.id;});
-  var ev=[].concat(db.sales.filter(function(s){return s.cid===cid&&s.debt>0;}).map(function(s){return {ts:s.ts,t:'فاتورة آجل: '+s.items.map(function(l){return esc(l.name)+'×'+l.qty;}).join('، '),a:s.debt};}),db.payments.filter(function(p){return p.cid===cid;}).map(function(p){return {ts:p.ts,t:'تحصيل آجل',a:-p.amount};}),db.inst.filter(function(i){return i.cid===cid;}).map(function(i){return {ts:i.ts,t:(isOldDebt(i)?'📝 دين قديم — ':'عقد تقسيط — ')+esc(i.name),a:Math.max(0,Number(i.remaining)||0)};}),db.instPay.filter(function(p){return customerInstIds.indexOf(p.iid)!==-1;}).map(function(p){return {ts:p.ts,t:'تحصيل قسط',a:-Number(p.amount||0)};})).sort(function(a,b){return b.ts-a.ts;});
-  return '<div class="hist">'+(ev.map(function(e){return '<div class="item" style="padding:6px"><div>'+e.t+'<div class="muted">'+new Date(e.ts).toLocaleDateString('en-GB')+'</div></div><b style="color:'+(e.a>0?'#f87171':'#4ade80')+'">'+(e.a>0?'+':'')+money(e.a)+'</b></div>';}).join('')||'<div class="muted">لا يوجد</div>')+'</div>';
+  var ev=[].concat(
+    db.sales.filter(function(s){return s.cid===cid&&s.debt>0;}).map(function(s){return {ts:s.ts,t:'فاتورة آجل: '+s.items.map(function(l){return esc(l.name)+'×'+l.qty;}).join('، '),a:s.debt,del:"voidSale('"+s.id+"')"};}),
+    db.payments.filter(function(p){return p.cid===cid;}).map(function(p){return {ts:p.ts,t:(p.method===VOID_CREDIT_METHOD?'↩️ رصيد (من إلغاء فاتورة)':'تحصيل آجل'),a:-p.amount,del:"delPayment('"+p.id+"')"};}),
+    db.inst.filter(function(i){return i.cid===cid;}).map(function(i){return {ts:i.ts,t:(isOldDebt(i)?'📝 دين قديم — ':'عقد تقسيط — ')+esc(i.name),a:Math.max(0,Number(i.remaining)||0),del:"delInst('"+i.id+"')"};}),
+    db.instPay.filter(function(p){return customerInstIds.indexOf(p.iid)!==-1;}).map(function(p){return {ts:p.ts,t:'تحصيل قسط',a:-Number(p.amount||0),del:"delInstPay('"+p.id+"')"};})
+  ).sort(function(a,b){return b.ts-a.ts;});
+  return '<div class="hist">'+(ev.map(function(e){
+    return '<div class="item" style="padding:6px">'
+      + '<div>'+e.t+'<div class="muted">'+new Date(e.ts).toLocaleDateString('en-GB')+'</div></div>'
+      + '<div style="display:flex;align-items:center;gap:8px">'
+      + '<b style="color:'+(e.a>0?'#f87171':'#4ade80')+'">'+(e.a>0?'+':'')+money(e.a)+'</b>'
+      + '<button class="b red sm fix own" title="حذف / إلغاء الحركة دي" onclick="'+e.del+'">✕</button>'
+      + '</div>'
+      + '</div>';
+  }).join('')||'<div class="muted">لا يوجد</div>')+'</div>';
 }
 
 // Inventory movement rendering, including receipts and manual corrections.
